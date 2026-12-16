@@ -9,6 +9,8 @@ Open PRs that pass each repo's checks on the first try, and never open one until
 
 Related skills: `git-branch` (branch name and base), `git-commit` (title uses the same `KEY: Description` standard).
 
+Agent mode: the `git-pr` agent (`.github/agents/git-pr.agent.md`) runs this skill in its own context. It cannot use `ask_user`, so it stops after step 6 and returns the draft; the invoking chat runs the approval gate and then sends back `APPROVED` with the exact title and body, which satisfies the gate for steps 8-9.
+
 ## Hard rule: approval gate
 
 **Nothing is pushed and no PR is created or edited until the user answers yes to the description.**
@@ -42,6 +44,10 @@ The user does not want to bother the team with wording that is not right.
    EOF
    ```
    Open as ready, not draft. Report the URL, then `gh pr checks <url>` once.
+9. **Move the Jira ticket to In PR.** Right after the PR is created (no extra approval needed), transition the ticket from the title key:
+   - Atlassian MCP, cloudId `resideo.atlassian.net`. Call `getTransitionsForJiraIssue` and pick the transition whose target status is `In PR` (for ANW it is "Move to PR", id `37`, but look it up rather than hardcoding), then `transitionJiraIssue`.
+   - Skip silently if the ticket is already `In PR` or later (Ready to Deploy, Done). If no `In PR` transition is available, or the title is `NO-TICKET:`, say so in one line instead of guessing another transition.
+   - Mention the new status in the final report.
 
 ## Title
 

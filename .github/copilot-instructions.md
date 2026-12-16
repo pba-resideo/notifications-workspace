@@ -30,3 +30,22 @@ The enrichers are invoked from `Processing/Pipelines/EventEnrichingProcessor.cs`
 ## Activity feed investigations
 
 For bugs about wrong activity feed severity/title/body/alertName, use the `activity-feed-investigator` skill (`.github/skills/activity-feed-investigator/`). It traces notification-definitions -> template API resx -> tests -> RIS severity mapping (`DeviceAlertSeverityHelper`: High/Critical=Urgent, Medium=Warning, Low=Notice).
+
+## Opening PRs
+
+For "open a PR" requests, do not load the `git-pull-request` skill in the main chat. Delegate to the `git-pr` agent (`.github/agents/git-pr.agent.md`): run it for the DRAFT phase, show the user the returned title and body, get explicit approval with `ask_user`, then send the same agent `APPROVED` with the exact title and body for the CREATE phase (it also moves the Jira ticket to In PR). On a no, send `REVISE: <feedback>`.
+
+## Merging PRs
+
+- **ds-message-template-api**: squash merges are the norm (`gh pr merge <n> --squash --delete-branch`; history on `develop` is single-parent commits titled `... (#N)`).
+- Other repos: merge convention not yet verified; check `git log --first-parent origin/develop` before choosing a method.
+
+## Notes hierarchy
+
+Epic/ticket notes live in `notes/<PI>/<TICKET>-<brief-title>/`, e.g. `notes/26D/PT-1493-pro-campaigns-custom-messaging/`.
+
+- `<PI>` is the Program Increment (e.g. `26D`). Determine it from the epic's Fix Version field in Jira; the folder drops the space and hyphen (Fix Version `PI 26-D` -> `26D`).
+- The folder name is the Jira key plus a short kebab-case title taken from the Jira summary (drop prefixes like `[Resideo One]`).
+- Epics normally sit directly under `<PI>/`. Only when an epic belongs to a Jira Feature that is being tracked, nest the epic folders under a feature folder: `notes/<PI>/<FEATURE-KEY>-<brief-title>/<EPIC-KEY>-<brief-title>/`, e.g. `notes/26D/PT-744-pro-campaigns-pro-iq-engage/PT-1494-campaign-audiences-custom-messaging/`.
+- Each feature and epic folder gets a `README.md` (Jira link, type, PI, status, summary; features list their epics).
+- Look up the title in Jira (cloud `resideo.atlassian.net`) when creating a new folder.
