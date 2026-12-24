@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """A&N bug analysis report v2: fills the Excel workbook at reports/bug-analysis in place.
 
-Table 1 counts ANW defects by month reported to ANW, table 2 measures active hours of triage tasks and
-defects, table 3 assumes hours from the triage tasks and defects worked (2 story points = 12 hours each). A Charts sheet
-is rebuilt from the tables. Details are in notes/26D/ANW-2689-bug-analysis-time-report. Self-contained.
+Table 1 counts ANW defects by month reported to ANW, tables 2 and 3 measure days (12 hours = 1 day) for defects moved
+out of ANW and defects with a code change, table 4 assumes days for the defects with a code change (2 story points =
+1 day each), table 5 shows velocity. A Charts sheet is rebuilt from the tables. Details are in
+notes/26D/ANW-2689-bug-analysis-time-report. Self-contained.
 
 Auth: JIRA_EMAIL and JIRA_API_TOKEN environment variables.
 
@@ -101,8 +102,10 @@ def ts(s):
 
 
 ACTIVE = {"Dev In Progress", "In Progress"}
-HOURS_PER_TRIAGE = 12  # 2 story points = 12 hours
-POINTS_PER_TRIAGE = 2
+HOURS_PER_DAY = 12  # 1 day = 12 hours, used for tables 2 and 3
+CODE_CHANGE_REPOS = {"resideo/ds-message-template-api", "resideo/ds-notification-service"}
+POINTS_PER_TRIAGE = 2  # 2 story points = 1 day per item
+DAYS_PER_TRIAGE = 1
 TABLES_SHEET = "Bug Time Analysis"
 CHARTS_SHEET = "Charts"
 ANW_BOARD_ID = 420  # scrum board "Alarm & Notifications"
@@ -112,6 +115,9 @@ ANW_PROJECT = "Alarm & Notification Workstream"
 NUMBERED_SPRINT_RE = r"^(?:PI\s+|A&N\s+(?:PI\s+)?|AN)?\d{2}-?[A-D]\.\d+\b"
 # Table 1 defects: created in ANW or moved in later, so anything touched since the start of the year.
 TABLE1_DEFECT_JQL = 'project = ANW AND issuetype = Defect AND updated >= "{since}" ORDER BY created ASC'
+VELOCITY_JQL = ('project = ANW AND issuetype in (Story, Task) AND statusCategory = Done AND resolutiondate >= "{since}" '
+                'ORDER BY resolutiondate ASC')
+STORY_POINTS_FIELD = "customfield_10023"
 
 
 def adf_text(node):
@@ -183,17 +189,17 @@ def in_year(dt, year):
     return dt is not None and dt.year == year
 
 
-def moved_out_created_dates(header):
-    """Created dates of defects originally created in ANW that left it and never came back.
+def moved_out_defects(header):
+    """Defects originally created in ANW that left it and never came back, with their changelog.
 
     A moved issue gets a new key, so the ANW query cannot see it. Every ANW key number
     missing from the ANW query is resolved through Jira's old-key redirect; a key that
     resolves to a non-ANW Defect/Bug whose first project change was a move out of ANW is a
-    defect that moved out and stayed out. The created date is its reported-to-ANW date.
+    defect that moved out and stayed out. Its created date is its reported-to-ANW date.
     """
     anw = search('project = ANW AND created >= "2025-12-01" ORDER BY created ASC', header)
     nums = {int(i["key"].split("-")[1]) for i in anw}
-    dates = []
+    found = []
     for n in range(min(nums), max(nums) + 1):
         if n in nums:
             continue
@@ -214,8 +220,9 @@ def moved_out_created_dates(header):
         if not moves or moves[0][1]["fromString"] != ANW_PROJECT:
             continue
         if any(it["fromString"] == ANW_PROJECT for _, it in moves):
-            dates.append(ts(issue["fields"]["created"]))
-    return dates
+            issue["old_key"] = f"ANW-{n}"
+            found.append(issue)
+    return found
 
 
 def anw_sprint_ids(header, name_part=None, name_regex=None):
@@ -312,53 +319,56 @@ def build_charts(wb, ws):
     # Table 1 (rows 3-14)
     c = BarChart()
     c.type, c.grouping = "col", "clustered"
-    for col, name in ((3, "Reported to ANW"), (6, "Added to ANW sprint"), (7, "Closed/done")):
+    for col, name in ((3, "Reported to ANW"), (7, "Added to ANW sprint"), (8, "Closed/done")):
         c.series.append(series(col, 3, name))
     place(c, "Table 1 - Defects reported to ANW and what happened to them", 3, "A1", "Number of defects")
 
     c = LineChart()
-    for col, name in ((11, "% moved out"), (12, "% not moved")):
+    for col, name in ((12, "% moved out"), (13, "% not moved")):
         c.series.append(series(col, 3, name))
     place(c, "Table 1 - Moved out of ANW vs not moved (share of reported)", 3, "L1", percent=True)
 
     c = BarChart()
     c.type, c.grouping = "col", "clustered"
-    for col, name in ((5, "Moved into ANW"), (10, "Moved out of ANW")):
+    for col, name in ((6, "Moved into ANW"), (11, "Moved out of ANW")):
         c.series.append(series(col, 3, name))
     place(c, "Table 1 - Moved into vs out of ANW", 3, "A19", "Number of defects")
 
-    # Table 2 (rows 20-31)
+    # Table 2 (moved out rows 24-35), table 3 (code change rows 43-54)
     c = BarChart()
-    c.type = "col"
-    c.series.append(series(4, 20, "Total active hours"))
-    c.y_axis.title = "Hours"
+    c.type, c.grouping, c.overlap = "col", "stacked", 100
+    c.series.append(series(4, 43, "Total active days, with code change"))
+    c.series.append(series(4, 24, "Total active days, moved out of ANW"))
+    c.y_axis.title = "Days"
     line = LineChart()
-    line.series.append(series(3, 20, "Triage tasks worked"))
+    line.series.append(series(3, 43, "Defects with code change"))
+    line.series.append(series(3, 24, "Moved-out defects"))
     line.y_axis.axId = 200
-    line.y_axis.title = "Tasks"
+    line.y_axis.title = "Items"
     line.y_axis.crosses = "max"
     line.y_axis.delete = False
     c += line
-    place(c, "Table 2 - Total active hours and triage tasks worked", 20, "L19")
+    place(c, "Tables 2 and 3 - Total days and defects", 24, "L19")
 
-    # Table 3 (rows 42-53)
+    # Table 4 (rows 63-74)
     c = BarChart()
     c.type = "col"
-    c.series.append(series(6, 42, "Assumed hours"))
-    place(c, "Table 3 - Assumed hours (triage tasks and defects worked x 12 h)", 42, "A37", "Hours")
+    c.series.append(series(6, 63, "Assumed days"))
+    place(c, "Table 4 - Assumed days (defects with a code change x 1 day)", 63, "A37", "Days")
 
     c = BarChart()
     c.type, c.grouping = "col", "clustered"
-    c.series.append(series(6, 42, "Assumed hours (table 3)"))
-    c.series.append(series(4, 20, "Measured total hours, triage tasks (table 2)"))
-    c.series.append(series(7, 20, "Measured total hours, defects (table 2)"))
-    place(c, "Assumed vs measured hours", 42, "L37", "Hours")
+    c.series.append(series(6, 63, "Assumed days (table 4)"))
+    c.series.append(series(4, 43, "Measured total days, defects with a code change (table 3)"))
+    place(c, "Assumed vs measured days", 63, "L37", "Days")
 
-    # Table 2 combined (rows 20-31)
     c = LineChart()
-    for col, name in ((9, "Average total hours per item"), (10, "Median total hours per item")):
-        c.series.append(series(col, 20, name))
-    place(c, "Table 2 - Average vs median total hours per item (triage tasks and defects combined)", 20, "A55", "Hours")
+    for col, first, name in (
+        (6, 43, "Average, with code change"), (7, 43, "Median, with code change"),
+        (6, 24, "Average, moved out of ANW"), (7, 24, "Median, moved out of ANW"),
+    ):
+        c.series.append(series(col, first, name))
+    place(c, "Tables 2 and 3 - Average vs median total days per item", 24, "A55", "Days")
 
 
 def main():
@@ -380,9 +390,11 @@ def main():
     code_change = defaultdict(int)
     sprint_defects = defaultdict(int)
     sprints = anw_sprint_ids(header, "triage") | anw_sprint_ids(header, name_regex=NUMBERED_SPRINT_RE)
-    # Every table 1 column is counted in the month the defect was reported to ANW, so D-H are subsets of C
-    # (J is the exception: moved-out defects are no longer in ANW, so they are not inside C).
+    # Every table 1 column is counted in the month the defect was reported to ANW, so D-I are subsets of C
+    # (moved-out defects join C in their created month, so K is a subset of C too; code change I covers only defects still in ANW).
     cohort = {}
+    code_change_keys = set()
+    cc_month = {}
     for d in table1_defects:
         f = d["fields"]
         moves = history_items(d, "project")
@@ -402,159 +414,245 @@ def main():
             closed[rm] += 1
         if anw_sprint_add_dates(d, sprints):
             sprint_defects[rm] += 1
-        if merged_pr_repos(d["id"], header):
+        if CODE_CHANGE_REPOS & set(merged_pr_repos(d["id"], header)):
             code_change[rm] += 1
+            code_change_keys.add(d["key"])
+            cc_month[d["key"]] = rm
 
-    for when in moved_out_created_dates(header):
+    moved_out_items = moved_out_defects(header)
+    for d in moved_out_items:
+        when = ts(d["fields"]["created"])
         if in_year(when, year):
             moved_out[month_of(when)] += 1
+            # Moved-out defects were reported to ANW too, so they join C (in their created month) and are evaluated for D, G and H.
+            # Code change (I) is not evaluated: the dev-status API is forbidden for issues that now live in other projects.
+            full = fetch_json(urllib.request.Request(
+                f"{SITE}/rest/api/3/issue/{d['key']}?fields={TABLE1_FIELDS}&expand=changelog",
+                headers={"Authorization": header, "Accept": "application/json"}))
+            rm = month_of(when)
+            reported[rm] += 1
+            if has_minimum_criteria(full):
+                minimum_criteria[rm] += 1
+            if full["fields"]["resolutiondate"] and full["fields"]["status"]["name"] == "Done":
+                closed[rm] += 1
+            if anw_sprint_add_dates(full, sprints):
+                sprint_defects[rm] += 1
 
-    # Table 2: an item is worked if it has at least one completed In Progress / Dev In Progress period; it is counted
-    # once, in the month it first entered that status. Open periods are ignored. Defects count only if no worked
-    # triage task links to them (Cause link or key in the task summary).
+    # Table 3 (defects with code change) holds the defects in code_change_keys (table 1 column I).
+    # Table 2 (moved out of ANW) holds the moved-out defects, measured from the day they were opened until they left ANW.
     def new_totals():
         return {"n": defaultdict(int), "weekday": defaultdict(float), "total": defaultdict(float),
                 "each": defaultdict(list)}
 
-    def add(stats, spans):
+    def add(stats, spans, m=None):
         weekday, weekend = hours_split(spans)
-        m = month_of(spans[0][0])
+        m = month_of(spans[0][0]) if m is None else m
         stats["n"][m] += 1
-        stats["weekday"][m] += weekday
-        stats["total"][m] += weekday + weekend
-        stats["each"][m].append(weekday + weekend)
+        stats["weekday"][m] += weekday / HOURS_PER_DAY
+        stats["total"][m] += (weekday + weekend) / HOURS_PER_DAY
+        stats["each"][m].append((weekday + weekend) / HOURS_PER_DAY)
 
-    task_stats, defect_stats = new_totals(), new_totals()
-    linked_defects = set()
+    with_cc, moved_out_stats = new_totals(), new_totals()
+    # Defects with code change: every defect counted in table 1 column I, in the month work first started (earliest In Progress of the defect or its
+    # linked triage tasks); never In Progress uses the resolved month, else the reported month. Its time = its own In Progress periods
+    # plus those of the triage tasks that link to it (overlaps merged); a defect never In Progress counts with 0 days.
+    cc_spans = defaultdict(list)
+    for key in code_change_keys:
+        cc_spans[key] += active_intervals(cohort[key])
     for t in triage:
-        spans = active_intervals(t)
-        if not spans or not in_year(spans[0][0], year):
-            continue
-        add(task_stats, spans)
-        linked_defects.update(re.findall(r"[A-Z][A-Z0-9]+-\d+", t["fields"]["summary"] or ""))
+        keys = set(re.findall(r"[A-Z][A-Z0-9]+-\d+", t["fields"]["summary"] or ""))
         for link in t["fields"].get("issuelinks") or []:
             other = link.get("outwardIssue") or link.get("inwardIssue")
             if other:
-                linked_defects.add(other["key"])
-    for key, d in cohort.items():
-        spans = active_intervals(d)
-        if key not in linked_defects and spans and in_year(spans[0][0], year):
-            add(defect_stats, spans)
+                keys.add(other["key"])
+        for key in keys & code_change_keys:
+            cc_spans[key] += active_intervals(t)
+
+    def work_month(key):
+        if cc_spans[key]:
+            started = min(a for a, _ in cc_spans[key])
+            return month_of(started) if in_year(started, year) else cc_month[key]
+        resolved = cohort[key]["fields"]["resolutiondate"]
+        if resolved and in_year(ts(resolved), year):
+            return month_of(ts(resolved))
+        return cc_month[key]
+
+    for key in code_change_keys:
+        add(with_cc, cc_spans[key], work_month(key))
+    for d in moved_out_items:
+        opened = ts(d["fields"]["created"]).replace(tzinfo=None)
+        left = [w for w, it in history_items(d, "project") if it["fromString"] == ANW_PROJECT][-1].replace(tzinfo=None)
+        if in_year(opened, year):
+            add(moved_out_stats, [(opened, left)])
+
+    # Velocity for the month: Jira Story Points of Stories and Tasks resolved in the month (triage tasks and defects excluded).
+    velocity = defaultdict(float)
+    for i in search(VELOCITY_JQL.format(since=args.since), header, "summary,issuetype,resolutiondate," + STORY_POINTS_FIELD):
+        f = i["fields"]
+        resolved = ts(f["resolutiondate"])
+        if "Triage" not in (f["summary"] or "") and in_year(resolved, year):
+            velocity[month_of(resolved)] += f.get(STORY_POINTS_FIELD) or 0
 
     wb = openpyxl.load_workbook(args.xlsx)
     ws = wb[TABLES_SHEET]
-    # Table 1 columns: C reported, D minimum criteria met, E moved into ANW, F added to an ANW sprint
-    # (triage or PI), G closed, H bugs with a merged PR in any repo, I % code change (H / C), J moved out,
-    # K % moved out (J / C), L % not moved. Row 15 = totals.
+    # Table 1 columns: C reported, D minimum criteria met, E % minimum criteria met (D / C), F moved into ANW,
+    # G added to an ANW sprint (triage or PI), H closed, I bugs with a merged PR in the code change repos,
+    # J % code change (I / C), K moved out, L % moved out (K / C), M % not moved. Row 15 = totals.
     for rng in list(ws.merged_cells.ranges):
-        if rng.min_row in (1, 18):
+        if rng.min_row in (1, 22):
             ws.unmerge_cells(str(rng))
-    for col in range(4, 13):
+    for col in range(4, 14):
         for row in range(1, 16):
             ws.cell(row, col)._style = copy(ws.cell(row, 3)._style)
             if row >= 2:
                 ws.cell(row, col).value = None
     for row in range(1, 16):
-        ws.cell(row, 13).value = None
-        ws.cell(row, 13)._style = copy(ws.cell(row, 14)._style)
+        ws.cell(row, 14).value = None
+        ws.cell(row, 14)._style = copy(ws.cell(row, 15)._style)
     ws["B15"]._style = copy(ws["B14"]._style)
     ws["B15"] = "Total"
     ws["C1"] = "number of bugs"
-    ws.merge_cells("C1:L1")
-    for col, title in zip("CDEFGHIJKL", [
-        "reported to ANW",
-        "minimum criteria met (environment, device, and date/time)",
+    ws.merge_cells("C1:M1")
+    for col, title in zip("CDEFGHIJKLM", [
+        "reported to ANW [1]",
+        "minimum criteria met (environment, device, and date/time) [2]",
+        "% minimum criteria met (minimum criteria met / reported to ANW)",
         "moved into ANW from another project (originally created elsewhere)",
-        "added to ANW sprint (triage or PI)",
+        "added to ANW sprint (triage or PI) [3]",
         "moved to closed/done",
-        "bugs resulting in a code change (merged pull request in any repo)",
+        "bugs resulting in a code change (merged pull request in ds-message-template-api or ds-notification-service) [4]",
         "% of bugs resulting in a code change",
-        "moved out of ANW to another project's backlog (originally created in ANW)",
+        "moved out of ANW to another project's backlog (originally created in ANW) [5]",
         "% moved out of ANW (moved out / reported to ANW)",
         "% not moved (stayed in ANW) = 100% - % moved out",
     ]):
         ws[f"{col}2"] = title
-    for col in range(4, 11):
-        for row in range(18, 32):
-            ws.cell(row, col)._style = copy(ws.cell(row, 3)._style)
-    ws["C18"] = "triage tasks"
-    ws.merge_cells("C18:E18")
-    ws["F18"] = "defects without a triage task"
-    ws.merge_cells("F18:H18")
-    ws["I18"] = "combined"
-    ws.merge_cells("I18:J18")
-    for col, title in zip("CDEFGHIJ", [
-        "triage tasks worked [1]",
-        "total hours [2]",
-        "weekday hours [3]",
-        "defects worked [4]",
-        "total hours [2]",
-        "weekday hours [3]",
-        "average total hours per item [5]",
-        "median total hours per item [6]",
-    ]):
-        ws[f"{col}19"] = title
-    footnotes = [
-        "[1] Worked = at least one completed In Progress / Dev In Progress period. Counted once, in the month it first moved to In Progress. Tasks still In Progress, never started or sent straight to Done are not counted.",
-        "[2] Hours inside completed In Progress / Dev In Progress periods, Monday-Sunday, wall-clock (includes evenings and waiting). Open periods are not counted.",
-        "[3] Part of the total hours that falls on Monday-Friday.",
-        "[4] Worked = a table 1 defect (column C) with its own completed In Progress / Dev In Progress period that no worked triage task links to (no Cause link, key not in the task summary). Includes fix work, not only triage.",
-        "[5] (Total hours of triage tasks + defects) / (column C + column F).",
-        "[6] Median total hours across all triage tasks and defects worked in the month.",
+    table1_footnotes = [
+        "[1] Month the defect entered ANW (moved in) or was created. Includes defects later moved out of ANW.",
+        "[2] Found in the description, title or labels.",
+        "[3] Added at any time to the Triage sprint or a numbered PI sprint.",
+        "[4] Only defects still in ANW; code change data is not available for moved-out defects.",
+        "[5] Moved out and stayed out; counted in the month created and a subset of reported to ANW.",
     ]
-    for n, text in enumerate(footnotes):
-        ws.cell(33 + n, 3).value = text
-    # Row 32 = table 2 total. Footnotes sit below it.
-    for col in range(2, 11):
-        ws.cell(32, col)._style = copy(ws.cell(31, col)._style)
-        font = copy(ws.cell(32, col).font)
-        font.b = True
-        ws.cell(32, col).font = font
-    ws["B32"] = "Total"
-    for col in "CDEFGH":
-        ws[f"{col}32"] = f"=SUM({col}20:{col}31)"
-    ws["I32"] = "=(N(D32)+N(G32))/(N(C32)+N(F32))"
-    all_hours = [h for stats in (task_stats, defect_stats) for month in stats["each"].values() for h in month]
-    ws["J32"] = round(statistics.median(all_hours), 1) if all_hours else None
+    for n, text in enumerate(table1_footnotes):
+        ws.cell(16 + n, 3).value = text
+    # Tables 2 and 3 share columns C-G and are stacked: items moved out of ANW (title row 22) and defects with a
+    # code change (title row 41). Each is title row, header row, 12 months, a total row and its own footnotes.
+    stat_headers = ["total days [2]", "weekday days [3]", "average total days per item", "median total days per item"]
+    parts = (
+        (22, "items moved out of ANW (subset of table 1 column K)", [moved_out_stats],
+         ["number of defects [1]"] + stat_headers, 37, [
+             "[1] Counted in the month opened, as in table 1 column K.",
+             "[2] Days from opened until moved out of ANW; 12 hours = 1 day; all seven days.",
+             "[3] Part of the total days on Monday-Friday.",
+         ]),
+        (41, "defects with code change", [with_cc],
+         ["defects worked on [1]"] + stat_headers[:2] + ["average total days per item [4]", "median total days per item"], 56, [
+             "[1] The defects counted in table 1 column I, in the month work first started (earliest In Progress of the defect or its linked triage tasks). Never In Progress: month resolved, else month reported to ANW.",
+             "[2] Completed In Progress / Dev In Progress periods of the defect and its linked triage tasks; 12 hours = 1 day; overlaps counted once; open periods are ignored.",
+             "[3] Part of the total days on Monday-Friday.",
+             "[4] Average and median include defects with no completed time.",
+         ]),
+    )
+    for rng in list(ws.merged_cells.ranges):
+        if rng.min_row in (22, 41, 61):
+            ws.unmerge_cells(str(rng))
+    for title_row, label, stats, headers, note_row, notes in parts:
+        for n, text in enumerate(notes):
+            ws.cell(note_row + n, 3).value = text
+        first, last, total = title_row + 2, title_row + 13, title_row + 14
+        ws.cell(title_row, 3).value = label
+        for col in range(4, 8):
+            ws.cell(title_row, col).value = None
+        ws.merge_cells(start_row=title_row, start_column=3, end_row=title_row, end_column=7)
+        for col, title in zip(range(3, 8), headers):
+            ws.cell(title_row + 1, col).value = title
+        ws.cell(title_row + 1, 2).value = "n/a"
+        for i in range(12):
+            r = first + i
+            ws.cell(r, 2).value = ws.cell(3 + i, 2).value
+            n = sum(st["n"][i] for st in stats)
+            pool = [h for st in stats for h in st["each"][i]]
+            if n:
+                ws.cell(r, 3).value = n
+                ws.cell(r, 4).value = round(sum(st["total"][i] for st in stats), 1)
+                ws.cell(r, 5).value = round(sum(st["weekday"][i] for st in stats), 1)
+                ws.cell(r, 6).value = f"=D{r}/C{r}"
+                ws.cell(r, 7).value = round(statistics.median(pool), 1)
+            else:
+                for col in range(3, 8):
+                    ws.cell(r, col).value = None
+        ws.cell(total, 2).value = "Total"
+        for col in "CDE":
+            ws[f"{col}{total}"] = f"=SUM({col}{first}:{col}{last})"
+        ws[f"F{total}"] = f'=IF(C{total}=0,"",D{total}/C{total})'
+        year_pool = [h for st in stats for month in st["each"].values() for h in month]
+        ws[f"G{total}"] = round(statistics.median(year_pool), 1) if year_pool else None
+        for col in range(2, 8):
+            font = copy(ws.cell(total, col).font)
+            font.b = True
+            ws.cell(total, col).font = font
     for i in range(12):
-        r1, r2, r3 = 3 + i, 20 + i, 42 + i
+        r1, r3 = 3 + i, 63 + i
         ws.cell(r1, 3, reported[i])
         ws.cell(r1, 4, minimum_criteria[i])
-        ws.cell(r1, 5, moved_in[i])
-        ws.cell(r1, 6, sprint_defects[i])
-        ws.cell(r1, 7, closed[i])
-        ws.cell(r1, 8, code_change[i])
-        ws.cell(r1, 9, f"=IF(C{r1}=0,\"\",H{r1}/C{r1})").number_format = "0%"
-        ws.cell(r1, 10, moved_out[i])
-        ws.cell(r1, 11, f"=IF(C{r1}=0,\"\",J{r1}/C{r1})").number_format = "0%"
-        ws.cell(r1, 12, f"=IF(C{r1}=0,\"\",1-K{r1})").number_format = "0%"
-        for first_col, stats in ((3, task_stats), (6, defect_stats)):
-            if stats["n"][i]:
-                ws.cell(r2, first_col).value = stats["n"][i]
-                ws.cell(r2, first_col + 1).value = round(stats["total"][i], 1)
-                ws.cell(r2, first_col + 2).value = round(stats["weekday"][i], 1)
-            else:
-                for offset in range(3):
-                    ws.cell(r2, first_col + offset).value = None
-        both = task_stats["each"][i] + defect_stats["each"][i]
-        ws.cell(r2, 9).value = f"=(N(D{r2})+N(G{r2}))/(N(C{r2})+N(F{r2}))" if both else None
-        ws.cell(r2, 10).value = round(statistics.median(both), 1) if both else None
-        ws.cell(r3, 3, f"=N(C{r2})+N(F{r2})")
+        ws.cell(r1, 5, f"=IF(C{r1}=0,\"\",D{r1}/C{r1})").number_format = "0%"
+        ws.cell(r1, 6, moved_in[i])
+        ws.cell(r1, 7, sprint_defects[i])
+        ws.cell(r1, 8, closed[i])
+        ws.cell(r1, 9, code_change[i])
+        ws.cell(r1, 10, f"=IF(C{r1}=0,\"\",I{r1}/C{r1})").number_format = "0%"
+        ws.cell(r1, 11, moved_out[i])
+        ws.cell(r1, 12, f"=IF(C{r1}=0,\"\",K{r1}/C{r1})").number_format = "0%"
+        ws.cell(r1, 13, f"=IF(C{r1}=0,\"\",1-L{r1})").number_format = "0%"
+        ws.cell(r3, 3, f"=N(C{43 + i})")
         ws.cell(r3, 4, POINTS_PER_TRIAGE)
         ws.cell(r3, 5, f"=C{r3}*D{r3}")
-        ws.cell(r3, 6, f"=E{r3}*{HOURS_PER_TRIAGE // POINTS_PER_TRIAGE}")
-    ws["C41"] = "triage tasks + defects worked"
-    ws["D41"] = "story points per item"
-    ws["E41"] = "total points"
-    ws["F41"] = "assumed total hours"
-    ws["B54"] = "Total"
-    ws["C54"], ws["E54"], ws["F54"] = "=SUM(C42:C53)", "=SUM(E42:E53)", "=SUM(F42:F53)"
-    for col in "CDEFGHJ":
+        ws.cell(r3, 6, f"=E{r3}/{POINTS_PER_TRIAGE}*{DAYS_PER_TRIAGE}")
+    # Table 4 block: row 61 title, row 62 headers, rows 63-74 months, row 75 total, row 76 footnote
+    for col in range(3, 7):
+        ws.cell(61, col)._style = copy(ws["C41"]._style)
+    ws["C61"] = "Estimated effort for defects with code change"
+    ws.merge_cells("C61:F61")
+    ws["C62"] = "defects with a code change"
+    ws["D62"] = "story points per item"
+    ws["E62"] = "total points"
+    ws["F62"] = "assumed total days [1]"
+    ws["B75"] = "Total"
+    ws["C75"], ws["E75"], ws["F75"] = "=SUM(C63:C74)", "=SUM(E63:E74)", "=SUM(F63:F74)"
+    ws["C76"] = "[1] 2 points = 1 day (12 hours)"
+    # Table 5 (velocity): row 78 title, row 79 headers, rows 80-91 months, row 92 total, rows 93-94 footnotes, styled like table 4
+    for src, dst in [(61, 78), (62, 79), *[(63 + i, 80 + i) for i in range(12)], (75, 92), (76, 93), (76, 94)]:
+        for col in range(1, 8):
+            ws.cell(dst, col)._style = copy(ws.cell(src, col)._style)
+            ws.cell(dst, col).value = None
+    for rng in list(ws.merged_cells.ranges):
+        if rng.min_row == 78:
+            ws.unmerge_cells(str(rng))
+    ws["C78"] = "Velocity (Stories and Tasks plus bug points)"
+    ws.merge_cells("C78:F78")
+    ws["C79"], ws["D79"], ws["E79"], ws["F79"] = "velocity for the month [1]", "bug points [2]", "total velocity", "bug velocity %"
+    for i in range(12):
+        r = 80 + i
+        ws.cell(r, 2, ws.cell(3 + i, 2).value)
+        ws.cell(r, 3, velocity[i])
+        ws.cell(r, 4, f"=E{63 + i}")
+        ws.cell(r, 5, f"=C{r}+D{r}")
+        ws.cell(r, 6, f'=IF(E{r}=0,"",D{r}/E{r})').number_format = "0%"
+    ws["B92"] = "Total"
+    ws["C92"], ws["D92"], ws["E92"] = "=SUM(C80:C91)", "=SUM(D80:D91)", "=SUM(E80:E91)"
+    ws["F92"] = '=IF(E92=0,"",D92/E92)'
+    ws["F92"].number_format = "0%"
+    ws["C93"] = "[1] Jira Story Points of Stories and Tasks resolved in the month; unpointed counts as 0; defects and triage tasks excluded."
+    ws["C94"] = "[2] Table 4 total points (assumed 2 points per defect with a code change), counted in the month work started."
+
+    for col in "CDFGHIK":
         ws[f"{col}15"] = f"=SUM({col}3:{col}14)"
-    ws["I15"] = '=IF(C15=0,"",H15/C15)'
-    ws["K15"] = '=IF(C15=0,"",J15/C15)'
-    ws["L15"] = '=IF(C15=0,"",1-K15)'
-    for col in "IKL":
+    ws["E15"] = '=IF(C15=0,"",D15/C15)'
+    ws["J15"] = '=IF(C15=0,"",I15/C15)'
+    ws["L15"] = '=IF(C15=0,"",K15/C15)'
+    ws["M15"] = '=IF(C15=0,"",1-L15)'
+    for col in "EJLM":
         ws[f"{col}15"].number_format = "0%"
 
     build_charts(wb, ws)
