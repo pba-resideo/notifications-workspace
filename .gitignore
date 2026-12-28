@@ -5,3 +5,6 @@
 /integration-services/
 /fortiq-workloads-deploy/
 /reports/bug-analysis/*.xlsx
+/notes/
+.env
+/xliff/
